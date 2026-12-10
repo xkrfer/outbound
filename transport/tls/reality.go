@@ -185,6 +185,8 @@ type Reality struct {
 	publicKey   *ecdh.PublicKey
 	spiderX     string
 	spiderY     []int64
+	mlkemPolicy MLKEMPolicy
+	alpn        []string
 
 	// pqHybrid remembers whether this server authenticated with the
 	// fingerprint's original ClientHello, which keeps the post-quantum
@@ -217,7 +219,7 @@ type Reality struct {
 // key shares against the advertised groups reject the hello with
 // "tls: illegal parameter". Removing both yields the pre-PQ Chrome hello shape
 // that Xray's pinned uTLS fingerprints produce.
-func dropHybridKeyShare(uConn *utls.UConn) {
+func dropHybridKeyShare(uConn *utls.UConn) error {
 	changed := false
 	for _, ext := range uConn.Extensions {
 		switch e := ext.(type) {
@@ -244,11 +246,9 @@ func dropHybridKeyShare(uConn *utls.UConn) {
 		}
 	}
 	if !changed {
-		return
+		return nil
 	}
-	if err := uConn.BuildHandshakeState(); err != nil {
-		logger.Logger.WithError(err).Warn("REALITY: failed to rebuild ClientHello without X25519MLKEM768")
-	}
+	return uConn.BuildHandshakeState()
 }
 
 // realityECDHEKey returns the TLS 1.3 ECDHE private key used by REALITY.
@@ -283,7 +283,17 @@ func NewReality(s string, d netproxy.Dialer) (*Reality, error) {
 		nextDialer: d,
 	}
 
-	query := u.Query()
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return nil, fmt.Errorf("REALITY query: %w", err)
+	}
+	x.mlkemPolicy, err = ParseMLKEMPolicy(query)
+	if err != nil {
+		return nil, err
+	}
+	if query.Get("alpn") != "" {
+		x.alpn = strings.Split(query.Get("alpn"), ",")
+	}
 	x.serverName = query.Get("sni")
 	_, err = hex.Decode(x.shortId[:], []byte(query.Get("sid")))
 	if err != nil {
@@ -300,7 +310,7 @@ func NewReality(s string, d netproxy.Dialer) (*Reality, error) {
 	if err != nil {
 		return nil, fmt.Errorf("REALITY: publicKey == nil: %w", err)
 	}
-	x.spiderX, _ = url.QueryUnescape(query.Get("spx"))
+	x.spiderX = query.Get("spx")
 	_fingerprint := query.Get("fp")
 
 	if x.serverName == "" {
@@ -328,6 +338,9 @@ func NewReality(s string, d netproxy.Dialer) (*Reality, error) {
 	tmpU, err := url.Parse(x.spiderX)
 	if err != nil {
 		return nil, fmt.Errorf("REALITY: invalid spiderX %q: %w", x.spiderX, err)
+	}
+	if strings.ContainsFunc(tmpU.Path, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return nil, fmt.Errorf("REALITY: invalid spiderX control character")
 	}
 	q := tmpU.Query()
 	parse := func(param string, index int) {
@@ -376,7 +389,10 @@ func (x *Reality) DialContext(ctx context.Context, network, addr string) (c netp
 		}
 		retry := 1
 		retryHybrid := false
-		hybridHello := x.pqHybrid.Load()
+		hybridHello := x.mlkemPolicy == MLKEMEnabled
+		if x.mlkemPolicy == MLKEMAuto {
+			hybridHello = x.pqHybrid.Load()
+		}
 	retryHandshake:
 		uConn := &RealityUConn{}
 		utlsConfig := &utls.Config{
@@ -398,8 +414,18 @@ func (x *Reality) DialContext(ctx context.Context, network, addr string) (c netp
 				_ = c.Close()
 				return nil, err
 			}
-			if !hybridHello {
-				dropHybridKeyShare(uConn.UConn)
+			if err = setUTLSALPN(uConn.UConn, x.alpn); err == nil && !hybridHello {
+				err = dropHybridKeyShare(uConn.UConn)
+			}
+			if err == nil && x.mlkemPolicy == MLKEMEnabled {
+				err = requireHybridHello(uConn.UConn)
+				if err != nil {
+					err = fmt.Errorf("REALITY: fingerprint %s %s incompatible with %s=true: %w", x.fingerprint.Client, x.fingerprint.Version, MLKEMParameter, err)
+				}
+			}
+			if err != nil {
+				_ = c.Close()
+				return nil, err
 			}
 			hello := uConn.HandshakeState.Hello
 			hello.SessionId = make([]byte, 32)
@@ -451,6 +477,10 @@ func (x *Reality) DialContext(ctx context.Context, network, addr string) (c netp
 		// }
 		// logrus.Println("11", uConn.Verified)
 		if !uConn.Verified {
+			if x.mlkemPolicy != MLKEMAuto {
+				_ = c.Close()
+				return nil, errors.New("REALITY: processed invalid connection")
+			}
 			// The server answered as the real website instead of proving
 			// itself, which means it rejected the REALITY authentication
 			// payload. Retry once with the other ClientHello shape, because the
@@ -585,8 +615,10 @@ func (x *Reality) DialContext(ctx context.Context, network, addr string) (c netp
 			time.Sleep(time.Duration(randBetween(x.spiderY[8], x.spiderY[9])) * time.Millisecond) // return
 			return nil, errors.New("REALITY: processed invalid connection")
 		}
-		x.pqHybrid.Store(hybridHello)
-		x.pqRetryAfter.Store(0)
+		if x.mlkemPolicy == MLKEMAuto {
+			x.pqHybrid.Store(hybridHello)
+			x.pqRetryAfter.Store(0)
+		}
 		return uConn, nil
 
 	case "udp":

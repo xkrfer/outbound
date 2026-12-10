@@ -156,7 +156,12 @@ func (s *Tls) DialContext(ctx context.Context, network, addr string) (c netproxy
 				return nil, err
 			}
 
-			tlsConn = utls.UClient(co, uTLSConfigFromTLSConfig(s.tlsConfig), *clientHelloID)
+			uConn := utls.UClient(co, uTLSConfigFromTLSConfig(s.tlsConfig), *clientHelloID)
+			if err := setUTLSALPN(uConn, s.tlsConfig.NextProtos); err != nil {
+				_ = rc.Close()
+				return nil, err
+			}
+			tlsConn = uConn
 
 		default:
 			_ = rc.Close()
