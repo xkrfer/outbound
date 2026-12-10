@@ -2,6 +2,7 @@ package xhttp
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -21,6 +22,20 @@ func TestNormalizedRequestURL(t *testing.T) {
 		c.Close()
 		if got := <-seen; got != tc.want {
 			t.Fatalf("path %q: got %q want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestSplitModeRejectsOneConnection(t *testing.T) {
+	for _, mode := range []string{"stream-up", "packet-up", "auto", ""} {
+		for _, reality := range []bool{false, true} {
+			if reality && (mode == "auto" || mode == "") {
+				continue
+			}
+			_, err := ParseConfig(mode, "example.com", "/xhttp", `{"xmux":{"maxConnections":1}}`, reality)
+			if err == nil || !strings.Contains(err.Error(), "maxConnections >= 2") {
+				t.Fatalf("mode=%q reality=%v: want split capacity error, got %v", mode, reality, err)
+			}
 		}
 	}
 }

@@ -97,6 +97,10 @@ func ParseConfig(mode, authority, path, extra string, reality bool) (Config, err
 	}
 	c.url = url.URL{Scheme: "https", Host: authority, Path: base, RawQuery: query}
 	c.xmux.MaxConnections = 1
+	c.splitPool = c.mode != StreamOne
+	if c.splitPool {
+		c.xmux.MaxConnections = 2
+	}
 	if extra != "" {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(extra), &fields); err != nil || fields == nil {
@@ -149,11 +153,10 @@ func ParseConfig(mode, authority, path, extra string, reality bool) (Config, err
 		// Xray disables pacing when a non-default range starts at zero.
 		c.postInterval = Range{}
 	}
-	// A GET cannot migrate after retirement. Reserve an upload slot so its POSTs
-	// can rotate without waiting for their own download to finish.
-	c.splitPool = c.mode != StreamOne && (c.xmux.HMaxRequestTimes.Max > 0 || c.xmux.HMaxReusableSecs.Max > 0)
+	// Reserve upload capacity even without rotation: GETs can fill every peer
+	// stream slot while waiting for their own POSTs to make progress.
 	if c.splitPool && c.xmux.MaxConnections < 2 {
-		return c, fmt.Errorf("xhttp: split modes with request/age rotation require maxConnections >= 2")
+		return c, fmt.Errorf("xhttp: split modes require maxConnections >= 2 to reserve upload capacity")
 	}
 	return c, nil
 }

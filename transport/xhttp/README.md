@@ -12,11 +12,11 @@ Supported reuse settings in `extra`:
 {"xmux":{"hMaxRequestTimes":"600-900","hMaxReusableSecs":"1800-3000","maxConnections":3}}
 ```
 
-Request and age limits accept nonnegative integers or inclusive integer ranges. Zero disables the corresponding rotation limit. `maxConnections` is a positive integer. Without XMUX settings the dialer uses one reusable connection with no request or age limit.
+Request and age limits accept nonnegative integers or inclusive integer ranges. Zero disables the corresponding rotation limit. `maxConnections` is a positive integer, defaulting to one for stream-one and two for stream-up/packet-up. Without XMUX settings there is no request or age limit.
 
 The pool belongs to one dialer and never shares sockets across encoded networks. Every HTTP request consumes a request budget, including GET and each upload POST. Its lease covers both request upload and response consumption. Request exhaustion and age expiry retire connections without aborting existing streams. Retiring connections count against the physical bound.
 
-For split modes with request or age rotation, one physical slot is reserved for upload requests and the remaining slots serve GETs. This lets packet POSTs rotate while a retired GET remains active. Such configurations require `maxConnections >= 2`; one connection with rotation is explicitly rejected because its GET cannot migrate. Without rotation a single shared H2 connection is supported. Within each partition the pool fills available slots before choosing an eligible connection. Admission waits when that partition's retired connections are still active.
+Every split mode reserves one physical slot for upload requests and uses the remaining slots for GETs, even without rotation. This prevents GETs from consuming the peer's entire stream capacity and starving their own POSTs. It also lets packet POSTs rotate while a retired GET remains active. Split modes require `maxConnections >= 2`; an explicit value of one is rejected during configuration parsing. Within each partition the pool fills available slots before choosing an eligible connection. Admission respects the peer's stream limit and waits when that partition's retired connections are still active. With a one-stream peer and two physical slots, one split session can progress while a second dial queues until the first closes.
 
 Closing the dialer cancels setup and stops new logical sessions. Established packet-up sessions may continue acquiring upload requests, including rotating sockets, until those sessions close. Their upload pool stays owned until then. Other idle sockets are closed and active requests drain. The caller's base dialer is never closed.
 
