@@ -34,13 +34,12 @@ func (c *Conn) receive() {
 	c.mu.Lock()
 	c.readErr = err
 	c.mu.Unlock()
-	_ = c.producer.Close()
-	_ = c.response.Close()
-	// A failed response terminates this request, never its sibling streams.
 	if err != nil {
 		c.cancel()
 		_ = c.body.Close()
 	}
+	_ = c.producer.Close()
+	_ = c.response.Close()
 }
 
 func (c *Conn) Read(p []byte) (int, error) {
