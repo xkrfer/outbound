@@ -16,30 +16,42 @@ type Conn struct {
 	download net.Conn
 	producer net.Conn
 	cancel   context.CancelFunc
-	response io.ReadCloser
-	release  func()
+	response *responseBody
 	once     sync.Once
 	mu       sync.Mutex
 	readErr  error
 }
 
-func newConn(cancel context.CancelFunc, release func()) *Conn {
+func newConn(cancel context.CancelFunc) *Conn {
 	upload, body := net.Pipe()
 	download, producer := net.Pipe()
-	return &Conn{upload: upload, body: body, download: download, producer: producer, cancel: cancel, release: release}
+	return &Conn{upload: upload, body: body, download: download, producer: producer, cancel: cancel}
 }
 
-func (c *Conn) receive() {
+func (c *Conn) receive(split bool) {
 	_, err := io.Copy(c.producer, c.response)
 	c.mu.Lock()
-	c.readErr = err
+	if c.readErr == nil {
+		c.readErr = err
+	}
 	c.mu.Unlock()
-	if err != nil {
+	if err != nil || split {
 		c.cancel()
 		_ = c.body.Close()
 	}
 	_ = c.producer.Close()
 	_ = c.response.Close()
+}
+
+func (c *Conn) fail(err error) {
+	c.mu.Lock()
+	if c.readErr == nil {
+		c.readErr = err
+	}
+	c.mu.Unlock()
+	c.cancel()
+	_ = c.body.Close()
+	_ = c.producer.Close()
 }
 
 func (c *Conn) Read(p []byte) (int, error) {
@@ -80,9 +92,8 @@ func (c *Conn) Close() error {
 		_ = c.download.Close()
 		_ = c.producer.Close()
 		if c.response != nil {
-			_ = c.response.Close()
+			c.response.abort()
 		}
-		c.release()
 	})
 	return nil
 }

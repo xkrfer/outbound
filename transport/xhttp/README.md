@@ -1,8 +1,8 @@
-# XHTTP stream-one
+# XHTTP over HTTP/2
 
-This transport implements Xray's HTTP/2 stream-one POST over TLS or authenticated REALITY. VLESS framing, including ordinary VLESS UDP, remains in `protocol/vless`.
+This transport implements Xray's HTTP/2 stream-one POST and paired stream-up GET/POST over TLS or authenticated REALITY. VLESS framing, including ordinary VLESS UDP, remains in `protocol/vless`. Stream-up shares a session identifier across both requests and drains upload-response padding separately from application downloads.
 
-The VLESS link accepts `type=xhttp`, empty `flow`, and `mode=stream-one`. Omitted mode or `auto` is accepted only with REALITY, where Xray selects stream-one. Other modes, separate download settings, custom headers, and unimplemented options return configuration errors. `extra.headers={}` is accepted.
+The VLESS link accepts `type=xhttp`, empty `flow`, and `mode=stream-one|stream-up`. Omitted mode or `auto` is accepted only with REALITY, where Xray selects stream-one. Other modes, separate download settings, custom headers, and unimplemented options return configuration errors. `extra.headers={}` is accepted.
 
 Supported reuse settings in `extra`:
 

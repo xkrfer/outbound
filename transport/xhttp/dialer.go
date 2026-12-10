@@ -2,10 +2,12 @@ package xhttp
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
 
 	"github.com/daeuniverse/outbound/netproxy"
@@ -42,31 +44,22 @@ func (d *Dialer) DialContext(ctx context.Context, network, _ string) (netproxy.C
 	if magic.Network != "tcp" {
 		return nil, fmt.Errorf("xhttp: %w", netproxy.UnsupportedTunnelTypeError)
 	}
-	entry, err := d.acquire(ctx, network)
-	if err != nil {
-		return nil, err
-	}
 	requestCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	c := newConn(cancel, func() { d.release(entry) })
+	c := newConn(cancel)
 	stop := context.AfterFunc(ctx, cancel)
 	stopPool := context.AfterFunc(d.ctx, cancel)
-	requestURL := d.config.url
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, requestURL.String(), c.body)
-	if err != nil {
-		stop()
-		stopPool()
-		_ = c.Close()
-		return nil, err
-	}
-	req.ContentLength = -1
-	req.Header.Set("Content-Type", "application/grpc")
-	requestURL.RawQuery = "x_padding=" + strings.Repeat("X", (Range{100, 1000}).pick())
-	req.Header.Set("Referer", requestURL.String())
-	resp, err := entry.client.RoundTrip(req)
-	if err == nil {
-		c.response = resp.Body
-		if resp.StatusCode != http.StatusOK {
-			err = fmt.Errorf("xhttp: HTTP status %d", resp.StatusCode)
+	var upload *responseBody
+	if d.config.mode == StreamOne {
+		c.response, err = d.request(requestCtx, network, http.MethodPost, "", "", c.body)
+	} else {
+		var id [16]byte
+		_, err = rand.Read(id[:])
+		if err == nil {
+			session := hex.EncodeToString(id[:])
+			c.response, err = d.request(requestCtx, network, http.MethodGet, session, "", nil)
+			if err == nil {
+				upload, err = d.request(requestCtx, network, http.MethodPost, session, "", c.body)
+			}
 		}
 	}
 	if !stop() || ctx.Err() != nil {
@@ -76,10 +69,23 @@ func (d *Dialer) DialContext(ctx context.Context, network, _ string) (netproxy.C
 		err = net.ErrClosed
 	}
 	if err != nil {
+		if upload != nil {
+			upload.abort()
+		}
 		_ = c.Close()
 		return nil, err
 	}
-	go c.receive()
+	go c.receive(d.config.mode != StreamOne)
+	if upload != nil {
+		go func() {
+			_, err := io.Copy(io.Discard, upload)
+			upload.abort()
+			_ = c.body.Close()
+			if err != nil {
+				c.fail(err)
+			}
+		}()
+	}
 	return c, nil
 }
 

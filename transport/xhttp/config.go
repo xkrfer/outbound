@@ -50,19 +50,34 @@ type XMUX struct {
 	MaxConnections   int   `json:"maxConnections"`
 }
 
-// Config is parsed once at the link boundary. Only stream-one over H2 is supported.
+type Mode uint8
+
+const (
+	StreamOne Mode = iota + 1
+	StreamUp
+	PacketUp
+)
+
+// Config is normalized once at the link boundary and contains only a concrete mode.
 type Config struct {
 	url  url.URL
 	xmux XMUX
+	mode Mode
 }
 
 func ParseConfig(mode, authority, path, extra string, reality bool) (Config, error) {
 	var c Config
-	if mode == "" || mode == "auto" {
+	switch mode {
+	case "", "auto":
 		if !reality {
 			return c, fmt.Errorf("xhttp: auto selects unsupported packet-up without REALITY; use stream-one")
 		}
-	} else if mode != "stream-one" {
+		c.mode = StreamOne
+	case "stream-one":
+		c.mode = StreamOne
+	case "stream-up":
+		c.mode = StreamUp
+	default:
 		return c, fmt.Errorf("xhttp: unsupported mode %q", mode)
 	}
 	if authority == "" || strings.ContainsAny(authority, "/?#@ \t\r\n") {

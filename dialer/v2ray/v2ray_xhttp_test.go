@@ -26,7 +26,7 @@ const xhttpBase = "vless://00000000-0000-0000-0000-000000000001@127.0.0.1:443?ty
 func TestXHTTPRoundTripAndIdentity(t *testing.T) {
 	identities := make(map[string]bool)
 	for _, policy := range []string{"", "true", "false"} {
-		for _, mode := range []string{"", "auto", "stream-one"} {
+		for _, mode := range []string{"", "auto", "stream-one", "stream-up"} {
 			u, _ := url.Parse(xhttpBase)
 			q := u.Query()
 			q.Set("path", "/nested%2Fpath?token=a%2Bb&x=1")
@@ -67,7 +67,7 @@ func TestXHTTPRoundTripAndIdentity(t *testing.T) {
 
 func TestXHTTPRejectsUnsupportedConfiguration(t *testing.T) {
 	for _, change := range []struct{ key, value string }{
-		{"flow", "xtls-rprx-vision"}, {"mode", "stream-up"}, {"mode", "packet-up"}, {"mode", "unknown"}, {"security", "none"}, {"security", "unknown"}, {"headerType", "http"}, {"alpn", "http/1.1"}, {"alpn", "h3"}, {"encryption", "anything"},
+		{"flow", "xtls-rprx-vision"}, {"mode", "packet-up"}, {"mode", "unknown"}, {"security", "none"}, {"security", "unknown"}, {"headerType", "http"}, {"alpn", "http/1.1"}, {"alpn", "h3"}, {"encryption", "anything"},
 		{tlsTransport.MLKEMParameter, ""}, {tlsTransport.MLKEMParameter, "TRUE"}, {"extra", "null"}, {"extra", "[]"}, {"extra", "{"}, {"extra", `{"downloadSettings":{}}`}, {"extra", `{"headers":{"X-Test":"ignored"}}`}, {"extra", `{"xmux":{"maxConcurrency":3}}`}, {"extra", `{"xmux":{"maxConnections":0}}`}, {"extra", `{"xmux":{"maxConnections":1.5}}`}, {"extra", `{"xmux":{"hMaxRequestTimes":"900-600"}}`}, {"extra", `{"xmux":{"hMaxReusableSecs":-1}}`},
 	} {
 		t.Run(change.key+change.value, func(t *testing.T) {
