@@ -22,6 +22,7 @@ import (
 	"github.com/daeuniverse/outbound/transport/meek"
 	"github.com/daeuniverse/outbound/transport/tls"
 	"github.com/daeuniverse/outbound/transport/ws"
+	"github.com/daeuniverse/outbound/transport/xhttp"
 	jsoniter "github.com/json-iterator/go"
 )
 
@@ -31,26 +32,29 @@ func init() {
 }
 
 type V2Ray struct {
-	Ps            string `json:"ps"`
-	Add           string `json:"add"`
-	Port          string `json:"port"`
-	ID            string `json:"id"`
-	Aid           string `json:"aid"`
-	Net           string `json:"net"`
-	Type          string `json:"type"`
-	Host          string `json:"host"`
-	SNI           string `json:"sni"`
-	Path          string `json:"path"`
-	TLS           string `json:"tls"`
-	Flow          string `json:"flow,omitempty"`
-	Alpn          string `json:"alpn,omitempty"`
-	AllowInsecure bool   `json:"allowInsecure"`
-	Fingerprint   string `json:"fp,omitempty"`
-	PublicKey     string `json:"pbk,omitempty"`
-	ShortId       string `json:"sid,omitempty"`
-	SpiderX       string `json:"spx,omitempty"`
-	V             string `json:"v"`
-	Protocol      string `json:"protocol"`
+	Ps            string          `json:"ps"`
+	Add           string          `json:"add"`
+	Port          string          `json:"port"`
+	ID            string          `json:"id"`
+	Aid           string          `json:"aid"`
+	Net           string          `json:"net"`
+	Type          string          `json:"type"`
+	Host          string          `json:"host"`
+	SNI           string          `json:"sni"`
+	Path          string          `json:"path"`
+	TLS           string          `json:"tls"`
+	Flow          string          `json:"flow,omitempty"`
+	Alpn          string          `json:"alpn,omitempty"`
+	AllowInsecure bool            `json:"allowInsecure"`
+	Fingerprint   string          `json:"fp,omitempty"`
+	PublicKey     string          `json:"pbk,omitempty"`
+	ShortId       string          `json:"sid,omitempty"`
+	SpiderX       string          `json:"spx,omitempty"`
+	Mode          string          `json:"mode,omitempty"`
+	Extra         string          `json:"extra,omitempty"`
+	MLKEMPolicy   tls.MLKEMPolicy `json:"mlkemPolicy,omitempty"`
+	V             string          `json:"v"`
+	Protocol      string          `json:"protocol"`
 }
 
 func (s *V2Ray) UnmarshalJSON(data []byte) error {
@@ -131,6 +135,9 @@ func NewV2Ray(option *dialer.ExtraOption, nextDialer netproxy.Dialer, link strin
 
 func (s *V2Ray) Dialer(option *dialer.ExtraOption, nextDialer netproxy.Dialer) (npd netproxy.Dialer, property *dialer.Property, err error) {
 	d := nextDialer
+	if s.MLKEMPolicy > tls.MLKEMDisabled || (s.MLKEMPolicy != tls.MLKEMAuto && (s.TLS != "reality" || (s.Net != "tcp" && s.Net != "xhttp"))) {
+		return nil, nil, fmt.Errorf("%s requires REALITY and a valid policy", tls.MLKEMParameter)
+	}
 	switch s.Protocol {
 	case "vmess", "vless":
 	default:
@@ -144,6 +151,50 @@ func (s *V2Ray) Dialer(option *dialer.ExtraOption, nextDialer netproxy.Dialer) (
 	}
 
 	switch strings.ToLower(s.Net) {
+	case "xhttp":
+		cfg, configErr := s.xhttpConfig()
+		if configErr != nil {
+			return nil, nil, configErr
+		}
+		sni := s.SNI
+		if sni == "" {
+			sni = s.Host
+		}
+		if sni == "" {
+			sni = s.Add
+		}
+		q := url.Values{"sni": {sni}, "alpn": {"h2"}}
+		u := url.URL{Host: net.JoinHostPort(s.Add, s.Port)}
+		if s.TLS == "reality" {
+			u.Scheme = "reality"
+			q.Set("fp", s.Fingerprint)
+			q.Set("pbk", s.PublicKey)
+			q.Set("sid", s.ShortId)
+			q.Set("spx", s.SpiderX)
+			s.MLKEMPolicy.SetQuery(q)
+			u.RawQuery = q.Encode()
+			d, err = tls.NewReality(u.String(), d)
+		} else {
+			u.Scheme = option.TlsImplementation
+			if u.Scheme == "" {
+				u.Scheme = "tls"
+			}
+			q.Set("allowInsecure", common.BoolToString(s.AllowInsecure || option.AllowInsecure))
+			q.Set("utlsImitate", option.UtlsImitate)
+			if s.Fingerprint != "" {
+				u.Scheme = "utls"
+				q.Set("utlsImitate", s.Fingerprint)
+			}
+			u.RawQuery = q.Encode()
+			d, _, err = tls.NewTls(option, d, u.String())
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		d, err = xhttp.NewDialer(d, u.Host, cfg)
+		if err != nil {
+			return nil, nil, err
+		}
 	case "ws":
 		scheme := "ws"
 		if s.TLS == "tls" || s.TLS == "reality" {
@@ -185,6 +236,9 @@ func (s *V2Ray) Dialer(option *dialer.ExtraOption, nextDialer netproxy.Dialer) (
 						"spx": []string{s.SpiderX},
 					}.Encode(),
 				}
+				q := u.Query()
+				s.MLKEMPolicy.SetQuery(q)
+				u.RawQuery = q.Encode()
 				d, err = tls.NewReality(u.String(), d)
 			} else {
 				u := url.URL{
@@ -321,12 +375,15 @@ func ParseVlessURL(vless string) (data *V2Ray, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := url.ParseQuery(u.RawQuery); err != nil {
+		return nil, fmt.Errorf("VLESS query: %w", err)
+	}
 	data = &V2Ray{
 		Ps:            u.Fragment,
 		Add:           u.Hostname(),
 		Port:          u.Port(),
 		ID:            u.User.String(),
-		Net:           u.Query().Get("type"),
+		Net:           strings.ToLower(u.Query().Get("type")),
 		Type:          u.Query().Get("headerType"),
 		Host:          u.Query().Get("host"),
 		SNI:           u.Query().Get("sni"),
@@ -339,8 +396,17 @@ func ParseVlessURL(vless string) (data *V2Ray, err error) {
 		PublicKey:     u.Query().Get("pbk"),
 		ShortId:       u.Query().Get("sid"),
 		SpiderX:       u.Query().Get("spx"),
+		Mode:          u.Query().Get("mode"),
+		Extra:         u.Query().Get("extra"),
 		V:             "2",
 		Protocol:      "vless",
+	}
+	data.MLKEMPolicy, err = tls.ParseMLKEMPolicy(u.Query())
+	if err != nil {
+		return nil, err
+	}
+	if data.MLKEMPolicy != tls.MLKEMAuto && data.TLS != "reality" {
+		return nil, fmt.Errorf("%s requires REALITY", tls.MLKEMParameter)
 	}
 	if data.Net == "" {
 		data.Net = "tcp"
@@ -360,7 +426,62 @@ func ParseVlessURL(vless string) (data *V2Ray, err error) {
 	if data.Type == "mkcp" || data.Type == "kcp" {
 		data.Path = u.Query().Get("seed")
 	}
+	if data.Net == "xhttp" {
+		allowed := map[string]bool{
+			"type": true, "security": true, "mode": true, "extra": true,
+			"path": true, "host": true, "flow": true, "alpn": true,
+			"fp": true, "pbk": true, "sid": true, "spx": true,
+			"sni": true, "headerType": true, "encryption": true,
+			tls.MLKEMParameter: true,
+		}
+		for key, values := range u.Query() {
+			if !allowed[key] {
+				return nil, fmt.Errorf("xhttp: unsupported option %q", key)
+			}
+			if len(values) != 1 {
+				return nil, fmt.Errorf("xhttp: duplicate %s", key)
+			}
+		}
+		if enc := u.Query().Get("encryption"); enc != "" && enc != "none" {
+			return nil, fmt.Errorf("xhttp: unsupported VLESS encryption %q", enc)
+		}
+		if _, err := data.xhttpConfig(); err != nil {
+			return nil, err
+		}
+	} else if data.Mode != "" || data.Extra != "" {
+		return nil, fmt.Errorf("mode and extra require xhttp")
+	}
 	return data, nil
+}
+
+func (s *V2Ray) xhttpConfig() (xhttp.Config, error) {
+	if s.Protocol != "vless" || s.Flow != "" || (s.Type != "" && s.Type != "none") {
+		return xhttp.Config{}, fmt.Errorf("xhttp requires VLESS with empty flow and no headerType")
+	}
+	if s.TLS != "tls" && s.TLS != "reality" {
+		return xhttp.Config{}, fmt.Errorf("xhttp requires TLS or REALITY")
+	}
+	if s.Alpn != "" {
+		h2 := false
+		for _, p := range strings.Split(s.Alpn, ",") {
+			if p == "h2" {
+				h2 = true
+			} else if p != "http/1.1" {
+				return xhttp.Config{}, fmt.Errorf("xhttp: unsupported ALPN %q", p)
+			}
+		}
+		if !h2 {
+			return xhttp.Config{}, fmt.Errorf("xhttp requires h2 ALPN")
+		}
+	}
+	authority := s.Host
+	if authority == "" {
+		authority = s.SNI
+	}
+	if authority == "" {
+		authority = s.Add
+	}
+	return xhttp.ParseConfig(s.Mode, authority, s.Path, s.Extra, s.TLS == "reality")
 }
 
 // vmessLegacyAddrRe parses the legacy vmess://BASE64 form's
@@ -454,7 +575,7 @@ func (s *V2Ray) ExportToURL() string {
 		common.SetValue(&query, "type", s.Net)
 		common.SetValue(&query, "security", s.TLS)
 		switch s.Net {
-		case "websocket", "ws", "http", "h2", "httpupgrade":
+		case "websocket", "ws", "http", "h2", "httpupgrade", "xhttp":
 			common.SetValue(&query, "path", s.Path)
 			common.SetValue(&query, "host", s.Host)
 		case "mkcp", "kcp":
@@ -468,6 +589,14 @@ func (s *V2Ray) ExportToURL() string {
 			common.SetValue(&query, "serviceName", s.Path)
 		case "meek":
 			common.SetValue(&query, "url", s.Host)
+		}
+		common.SetValue(&query, "mode", s.Mode)
+		common.SetValue(&query, "extra", s.Extra)
+		s.MLKEMPolicy.SetQuery(query)
+		if s.TLS == "reality" {
+			query.Set("pbk", s.PublicKey)
+			query.Set("sid", s.ShortId)
+			common.SetValue(&query, "spx", s.SpiderX)
 		}
 
 		//TODO: QUIC
