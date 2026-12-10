@@ -10,11 +10,11 @@ Build a native probe outside the repository, then run the official baseline, out
 probe_dir=$(mktemp -d)
 go build -race -trimpath -o "$probe_dir/xhttp-probe" ./cmd/xhttp-probe
 XRAY_BIN=/absolute/path/to/xray INTEROP_PROBE_BIN="$probe_dir/xhttp-probe" \
-  INTEROP_MODES=stream-one,auto \
+  INTEROP_MODES=stream-one,stream-up,packet-up,auto \
   go test -race -count=1 -v ./integration/xhttp -timeout 180s
 ```
 
-`stream-one` and REALITY `auto` are the supported modes. This fixture has no separate download settings, so `auto` selects `stream-one`. `packet-up` and `stream-up` are not supported by outbound yet. To exercise only Xray's baseline for those modes, run:
+All three transfer modes are supported over HTTP/2. REALITY `auto` selects stream-one and TLS `auto` selects packet-up. Separate download settings remain unsupported. To exercise only Xray's baseline for the split modes, run:
 
 ```sh
 XRAY_BIN=/absolute/path/to/xray INTEROP_MODES=packet-up,stream-up \
@@ -33,6 +33,13 @@ The cover target requires TLS 1.3, ALPN `h2`, and `X25519MLKEM768`. Clients use 
 
 Shared behavior checks cover TCP payloads, cancellation immediately after dial, peer EOF, eight concurrent connections, UDP datagrams of 1/512/1200 bytes, and expired read/write deadlines followed by clearing the deadline and exchanging more payload. Negative checks require a successful positive control before rejecting a wrong key, wrong UUID, incompatible fingerprint, and explicit ML-KEM false against the hybrid-only target.
 
+`TestTLSModesAndAuto` applies these behavior checks to all three TLS/H2 modes and both automatic-mode spellings against a server restricted to the expected concrete mode. Its ephemeral certificate is explicitly allowed without certificate authentication. `TestRealityAuto` checks both automatic spellings against a stream-one-only server. `TestPacketUpRangesAndRotation` transfers 2,250,000 bytes using bounded 4096-8192-byte POSTs and a two-request rotation budget, then verifies uploads continue after dialer-owner shutdown. These tests do not need the native probe.
+
+```sh
+XRAY_BIN=/absolute/path/to/xray go test -race -count=1 -v ./integration/xhttp \
+  -run '^TestTLSModesAndAuto$|^TestRealityAuto$|^TestPacketUpRangesAndRotation$' -timeout 180s
+```
+
 The official client adapter uses SOCKS5 for TCP and a dokodemo-door forward for UDP. Xray's official client uses its default XUDP encoding. Outbound uses its VLESS UDP framing. Both must deliver the expected datagrams.
 
 ## Half-close limitation
@@ -42,6 +49,8 @@ The opt-in `client-half-close` case sends `body`, calls `CloseWrite`, and expect
 In Xray's [`freedom.Handler.Process`](https://github.com/XTLS/Xray-core/blob/676eaf6/proxy/freedom/freedom.go), `requestDone` returns after copying upload data and switches to the downlink-only timeout. It does not call the destination connection's `CloseWrite`. The connection is fully closed when `Process` returns. An HTTP upload EOF therefore does not cause an immediate destination TCP FIN. The official SOCKS adapter also does not expose `CloseWrite`, so it cannot establish this contract as an official-client baseline.
 
 Outbound's local HTTP/2 `TestHalfCloseAndDeadlineReset` verifies upload-end and continued response reads independently. That transport-level behavior does not prove end-to-end TCP FIN propagation through Xray. Peer EOF remains in the default real-Xray suite.
+
+Stream-up's local `TestStreamUpPairingPaddingAndHalfClose` also drains a large upload-padding response before checking the final download. Packet-up has no wire upload-EOF signal. `CloseWrite` drains accepted batches and keeps its download GET open; applications must close the session to terminate it if the peer does not finish.
 
 Preserve the failing diagnostic with:
 

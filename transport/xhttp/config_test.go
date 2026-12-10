@@ -49,6 +49,10 @@ func TestModesAndPacketRanges(t *testing.T) {
 	if err != nil || c.postBytes != (Range{1024, 4096}) || c.postInterval != (Range{5, 10}) {
 		t.Fatalf("ranges: %+v %v", c, err)
 	}
+	c, err = ParseConfig("packet-up", "example.com", "", `{"scMinPostsIntervalMs":"0-1"}`, false)
+	if err != nil || c.postInterval != (Range{}) {
+		t.Fatalf("disabled pacing: %+v %v", c, err)
+	}
 	for _, extra := range []string{
 		`{"scMaxEachPostBytes":"0-2"}`, `{"scMaxEachPostBytes":1.5}`, `{"scMaxEachPostBytes":null}`,
 		`{"scMinPostsIntervalMs":-1}`, `{"scMinPostsIntervalMs":"10-5"}`,

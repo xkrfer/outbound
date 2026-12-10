@@ -145,6 +145,9 @@ func ParseConfig(mode, authority, path, extra string, reality bool) (Config, err
 	}
 	if c.postInterval.Max == 0 {
 		c.postInterval = Range{30, 30}
+	} else if c.postInterval.Min == 0 {
+		// Xray disables pacing when a non-default range starts at zero.
+		c.postInterval = Range{}
 	}
 	// A GET cannot migrate after retirement. Reserve an upload slot so its POSTs
 	// can rotate without waiting for their own download to finish.

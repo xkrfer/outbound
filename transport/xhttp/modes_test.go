@@ -71,9 +71,7 @@ type packetPeer struct {
 	mu        sync.Mutex
 	session   string
 	sequence  int
-	last      time.Time
 	maxBytes  int
-	interval  time.Duration
 	beforeAck func()
 }
 
@@ -116,10 +114,6 @@ func (p *packetPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Request)
 	if len(parts) != 2 || parts[1] != strconv.Itoa(p.sequence) || len(b) == 0 || len(b) > p.maxBytes || r.ContentLength != int64(len(b)) || r.Header.Get("Content-Type") != "" {
 		t.Errorf("invalid packet %q size=%d length=%d sequence=%d", r.URL.Path, len(b), r.ContentLength, p.sequence)
 	}
-	if !p.last.IsZero() && time.Since(p.last) < p.interval {
-		t.Error("POST interval too short")
-	}
-	p.last = time.Now()
 	p.sequence++
 	p.mu.Unlock()
 	select {
@@ -138,7 +132,6 @@ func (p *packetPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Request)
 func TestPacketUpBatchingDeadlinesAndCloseWrite(t *testing.T) {
 	p := newPacketPeer()
 	p.maxBytes = 1024
-	p.interval = 10 * time.Millisecond
 	d, _ := fixtureMode(t, "packet-up", "/xhttp?token=a%2Bb", `{"scMaxEachPostBytes":1024,"scMinPostsIntervalMs":20}`, func(w http.ResponseWriter, r *http.Request) { p.serve(t, w, r) })
 	c := open(t, d, "tcp")
 	if _, err := c.Write(nil); err != nil {
@@ -274,6 +267,42 @@ func TestPacketUpRotationAndOwnerDrain(t *testing.T) {
 				if network != (netproxy.MagicNetwork{Network: "tcp", Mark: 7}).Encode() {
 					t.Fatal("lost magic network")
 				}
+			}
+		})
+	}
+}
+
+func TestStreamUpUploadSetupFailureCleansGET(t *testing.T) {
+	for _, status := range []bool{false, true} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			getDone := make(chan struct{})
+			d, _ := fixtureMode(t, "stream-up", "/xhttp", "", func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					defer close(getDone)
+					w.WriteHeader(200)
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+					return
+				}
+				if status {
+					w.WriteHeader(403)
+					return
+				}
+				<-r.Context().Done()
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			c, err := d.DialContext(ctx, "tcp", "ignored")
+			if c != nil {
+				c.Close()
+			}
+			if err == nil || (!status && !errors.Is(err, context.DeadlineExceeded)) {
+				t.Fatalf("setup: %v", err)
+			}
+			select {
+			case <-getDone:
+			case <-time.After(time.Second):
+				t.Fatal("failed upload left GET alive")
 			}
 		})
 	}

@@ -4,7 +4,7 @@ This transport implements Xray's HTTP/2 stream-one, stream-up, and packet-up ove
 
 The VLESS link accepts `type=xhttp`, empty `flow`, and `mode=stream-one|stream-up|packet-up|auto`. Omitted mode and `auto` select stream-one with REALITY and packet-up with TLS. Separate `downloadSettings` remains unsupported and is rejected, including with auto. HTTP/1.1, HTTP/3, custom headers, alternate metadata/data placement, and other unimplemented options return configuration errors. `extra.headers={}` is accepted.
 
-Packet-up accepts `extra.scMaxEachPostBytes` and `extra.scMinPostsIntervalMs` as integers or inclusive integer ranges. Defaults are 1,000,000 bytes and 30 ms. As in Xray, zero selects the default; a byte range starting at zero is invalid. One worker owns a bounded batch, coalesces writes during the minimum interval, waits for each POST acknowledgement, and never retries ambiguous delivery. These options are rejected in modes where they would have no effect.
+Packet-up accepts `extra.scMaxEachPostBytes` and `extra.scMinPostsIntervalMs` as integers or inclusive integer ranges. Defaults are 1,000,000 bytes and 30 ms. As in Xray, zero selects the default; a byte range starting at zero is invalid, while a non-default interval range starting at zero disables pacing. One worker owns a bounded batch, coalesces writes during the minimum interval, waits for each POST acknowledgement, and never retries ambiguous delivery. These options are rejected in modes where they would have no effect.
 
 Supported reuse settings in `extra`:
 
@@ -33,13 +33,15 @@ go test -race ./dialer/v2ray ./transport/tls ./transport/xhttp ./protocol/vless 
 go vet ./dialer/v2ray ./transport/tls ./transport/xhttp ./protocol/vless ./dialer ./netproxy
 ```
 
-The independent sibling `interop` module was run against Xray 26.11.9 with:
+The portable fixture in `integration/xhttp` was run against Xray 26.11.9 with:
 
 ```sh
-XRAY_BIN=../xray/xray go test -race -count=1 -v -run '^TestOutbound$|^TestOutboundRejects$' -timeout 90s
+XRAY_BIN=/absolute/path/to/xray INTEROP_MODES=stream-one,stream-up,packet-up \
+  go test -race -count=1 -v ./integration/xhttp \
+  -run '^TestOutbound$|^TestOutboundRejects$' -timeout 180s
 ```
 
-It passed TCP payloads, cancellation immediately after dial, peer EOF, concurrent streams, UDP datagrams of 1/512/1200 bytes, read deadlines, and negative key/UUID/fingerprint/explicit-false cases. The hybrid-only cover target and Xray authentication establish actual hybrid REALITY interoperability.
+All three modes passed TCP payloads, cancellation immediately after dial, peer EOF, concurrent sessions, UDP datagrams of 1/512/1200 bytes, read/write deadline resets, and negative key/UUID/fingerprint/explicit-false cases. The hybrid-only cover target and Xray authentication establish actual hybrid REALITY interoperability. Additional TLS, auto-selection, range, and rotation gates are documented in [the fixture README](../../integration/xhttp/README.md).
 
 The optional `INTEROP_CLIENT_HALF_CLOSE=1` test failed with an empty response from a target that waits for TCP FIN. Xray 26.11.9's freedom request-copy path does not forward request EOF with TCP `CloseWrite`; it closes the socket when the session ends. The local H2 tests verify that this client's request EOF preserves response data, including an EOF-dependent HTTP response. End-to-end TCP FIN-dependent protocols remain limited by that Xray behavior.
 
