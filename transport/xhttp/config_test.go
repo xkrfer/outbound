@@ -24,3 +24,40 @@ func TestNormalizedRequestURL(t *testing.T) {
 		}
 	}
 }
+
+func TestModesAndPacketRanges(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		reality bool
+		want    Mode
+	}{
+		{"", false, PacketUp}, {"auto", false, PacketUp}, {"auto", true, StreamOne}, {"", true, StreamOne},
+		{"stream-one", false, StreamOne}, {"stream-up", true, StreamUp}, {"packet-up", true, PacketUp},
+	} {
+		c, err := ParseConfig(tc.mode, "example.com", "/xhttp", "", tc.reality)
+		if err != nil || c.mode != tc.want {
+			t.Fatalf("%+v: %v mode=%v", tc, err, c.mode)
+		}
+	}
+	for _, extra := range []string{"", `{"scMaxEachPostBytes":0,"scMinPostsIntervalMs":0}`} {
+		c, err := ParseConfig("packet-up", "example.com", "", extra, false)
+		if err != nil || c.postBytes != (Range{1000000, 1000000}) || c.postInterval != (Range{30, 30}) {
+			t.Fatalf("defaults: %+v %v", c, err)
+		}
+	}
+	c, err := ParseConfig("packet-up", "example.com", "", `{"scMaxEachPostBytes":"1024-4096","scMinPostsIntervalMs":"5-10"}`, false)
+	if err != nil || c.postBytes != (Range{1024, 4096}) || c.postInterval != (Range{5, 10}) {
+		t.Fatalf("ranges: %+v %v", c, err)
+	}
+	for _, extra := range []string{
+		`{"scMaxEachPostBytes":"0-2"}`, `{"scMaxEachPostBytes":1.5}`, `{"scMaxEachPostBytes":null}`,
+		`{"scMinPostsIntervalMs":-1}`, `{"scMinPostsIntervalMs":"10-5"}`,
+		`{"downloadSettings":{}}`, `{"unknown":0}`,
+		`{"xmux":{"maxConnections":1,"hMaxRequestTimes":2}}`,
+		`{"xmux":{"maxConnections":1,"hMaxReusableSecs":2}}`,
+	} {
+		if _, err := ParseConfig("packet-up", "example.com", "", extra, false); err == nil {
+			t.Fatalf("accepted %s", extra)
+		}
+	}
+}

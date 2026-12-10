@@ -1,8 +1,10 @@
 # XHTTP over HTTP/2
 
-This transport implements Xray's HTTP/2 stream-one POST and paired stream-up GET/POST over TLS or authenticated REALITY. VLESS framing, including ordinary VLESS UDP, remains in `protocol/vless`. Stream-up shares a session identifier across both requests and drains upload-response padding separately from application downloads.
+This transport implements Xray's HTTP/2 stream-one, stream-up, and packet-up over TLS or authenticated REALITY. VLESS framing, including ordinary VLESS UDP, remains in `protocol/vless`. Stream-up pairs a download GET with a streaming POST. Packet-up pairs a GET with bounded sequential POSTs numbered from zero. Both split modes share one session identifier and cancellation owner across requests. Upload-response padding is drained separately from application downloads.
 
-The VLESS link accepts `type=xhttp`, empty `flow`, and `mode=stream-one|stream-up`. Omitted mode or `auto` is accepted only with REALITY, where Xray selects stream-one. Other modes, separate download settings, custom headers, and unimplemented options return configuration errors. `extra.headers={}` is accepted.
+The VLESS link accepts `type=xhttp`, empty `flow`, and `mode=stream-one|stream-up|packet-up|auto`. Omitted mode and `auto` select stream-one with REALITY and packet-up with TLS. Separate `downloadSettings` remains unsupported and is rejected, including with auto. HTTP/1.1, HTTP/3, custom headers, alternate metadata/data placement, and other unimplemented options return configuration errors. `extra.headers={}` is accepted.
+
+Packet-up accepts `extra.scMaxEachPostBytes` and `extra.scMinPostsIntervalMs` as integers or inclusive integer ranges. Defaults are 1,000,000 bytes and 30 ms. As in Xray, zero selects the default; a byte range starting at zero is invalid. One worker owns a bounded batch, coalesces writes during the minimum interval, waits for each POST acknowledgement, and never retries ambiguous delivery. These options are rejected in modes where they would have no effect.
 
 Supported reuse settings in `extra`:
 
@@ -12,13 +14,17 @@ Supported reuse settings in `extra`:
 
 Request and age limits accept nonnegative integers or inclusive integer ranges. Zero disables the corresponding rotation limit. `maxConnections` is a positive integer. Without XMUX settings the dialer uses one reusable connection with no request or age limit.
 
-The pool belongs to one dialer and never shares sockets across encoded networks. A new dial fills the pool up to its bound before choosing an eligible connection. Request exhaustion and age expiry retire connections without aborting existing streams. Retiring connections count against the physical bound, so admission waits for their leases to drain rather than temporarily exceeding `maxConnections`. Closing the dialer cancels setup, stops admission, closes idle sockets, and drains established leases. It does not close its caller's base dialer.
+The pool belongs to one dialer and never shares sockets across encoded networks. Every HTTP request consumes a request budget, including GET and each upload POST. Its lease covers both request upload and response consumption. Request exhaustion and age expiry retire connections without aborting existing streams. Retiring connections count against the physical bound.
 
-Each stream owns its HTTP request context and deadline-capable pipes. Canceling the dial context after success does not cancel the stream. `CloseWrite` sends request EOF while preserving response reads. `Close` cancels only that stream. The connection exposes no raw-socket unwrap capability.
+For split modes with request or age rotation, one physical slot is reserved for upload requests and the remaining slots serve GETs. This lets packet POSTs rotate while a retired GET remains active. Such configurations require `maxConnections >= 2`; one connection with rotation is explicitly rejected because its GET cannot migrate. Without rotation a single shared H2 connection is supported. Within each partition the pool fills available slots before choosing an eligible connection. Admission waits when that partition's retired connections are still active.
+
+Closing the dialer cancels setup and stops new logical sessions. Established packet-up sessions may continue acquiring upload requests, including rotating sockets, until those sessions close. Their upload pool stays owned until then. Other idle sockets are closed and active requests drain. The caller's base dialer is never closed.
+
+Each session owns its request context and deadline-capable pipes. Canceling the dial context after success does not cancel the session. Read/write deadlines can expire and reset without losing the accepted prefix of a partial write. `CloseWrite` sends request EOF in streaming modes while preserving response reads. Packet-up drains accepted batches but has no wire EOF signal; its GET remains open until peer completion or `Close`. `Close` cancels the session's requests without closing siblings. The connection exposes no raw-socket unwrap capability.
 
 `support-x25519mlkem768` is a REALITY policy. Absence preserves adaptive compatibility, `true` requires a usable hybrid ClientHello without classical fallback, and `false` removes the hybrid group without switching back. Incompatible fingerprints fail by name. Ordinary TLS requires negotiated `h2`; authenticated REALITY also accepts its empty ALPN result when the hello offered H2, matching Xray's explicit H2 selection.
 
-Wire references are Xray `transport/internet/splithttp/{config,dialer,mux,xpadding,hub}.go` at `61fc41d27e4ec44d742e16100791be4884024f11` and release `v26.11.9` (`676eaf6`). Path normalization treats the configured path literally, separates its query, and adds leading/trailing slashes. Requests include `Content-Type: application/grpc` and Referer query padding, without gRPC message framing.
+Wire references are Xray `transport/internet/splithttp/{config,client,dialer,mux,xpadding,hub}.go` at `61fc41d27e4ec44d742e16100791be4884024f11` and release `v26.11.9` (`676eaf6`). Path normalization treats the configured path literally, separates its query, and adds leading/trailing slashes. Split requests append the session and packet requests append the decimal sequence. Streaming POSTs include `Content-Type: application/grpc`, without gRPC message framing. All requests include Referer query padding.
 
 ## Verification
 

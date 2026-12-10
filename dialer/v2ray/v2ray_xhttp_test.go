@@ -26,7 +26,7 @@ const xhttpBase = "vless://00000000-0000-0000-0000-000000000001@127.0.0.1:443?ty
 func TestXHTTPRoundTripAndIdentity(t *testing.T) {
 	identities := make(map[string]bool)
 	for _, policy := range []string{"", "true", "false"} {
-		for _, mode := range []string{"", "auto", "stream-one", "stream-up"} {
+		for _, mode := range []string{"", "auto", "stream-one", "stream-up", "packet-up"} {
 			u, _ := url.Parse(xhttpBase)
 			q := u.Query()
 			q.Set("path", "/nested%2Fpath?token=a%2Bb&x=1")
@@ -67,7 +67,7 @@ func TestXHTTPRoundTripAndIdentity(t *testing.T) {
 
 func TestXHTTPRejectsUnsupportedConfiguration(t *testing.T) {
 	for _, change := range []struct{ key, value string }{
-		{"flow", "xtls-rprx-vision"}, {"mode", "packet-up"}, {"mode", "unknown"}, {"security", "none"}, {"security", "unknown"}, {"headerType", "http"}, {"alpn", "http/1.1"}, {"alpn", "h3"}, {"encryption", "anything"},
+		{"flow", "xtls-rprx-vision"}, {"mode", "unknown"}, {"security", "none"}, {"security", "unknown"}, {"headerType", "http"}, {"alpn", "http/1.1"}, {"alpn", "h3"}, {"encryption", "anything"},
 		{tlsTransport.MLKEMParameter, ""}, {tlsTransport.MLKEMParameter, "TRUE"}, {"extra", "null"}, {"extra", "[]"}, {"extra", "{"}, {"extra", `{"downloadSettings":{}}`}, {"extra", `{"headers":{"X-Test":"ignored"}}`}, {"extra", `{"xmux":{"maxConcurrency":3}}`}, {"extra", `{"xmux":{"maxConnections":0}}`}, {"extra", `{"xmux":{"maxConnections":1.5}}`}, {"extra", `{"xmux":{"hMaxRequestTimes":"900-600"}}`}, {"extra", `{"xmux":{"hMaxReusableSecs":-1}}`},
 	} {
 		t.Run(change.key+change.value, func(t *testing.T) {
@@ -86,8 +86,8 @@ func TestXHTTPRejectsUnsupportedConfiguration(t *testing.T) {
 	if _, err := v2ray.ParseVlessURL(xhttpBase + "&support-x25519mlkem768=%GG"); err == nil {
 		t.Fatal("malformed policy escaped into Auto")
 	}
-	if _, err := v2ray.ParseVlessURL(strings.Replace(xhttpBase, "security=reality", "security=tls", 1)); err == nil {
-		t.Fatal("TLS auto accepted")
+	if _, err := v2ray.ParseVlessURL(strings.Replace(xhttpBase, "security=reality", "security=tls", 1)); err != nil {
+		t.Fatalf("TLS auto rejected: %v", err)
 	}
 }
 

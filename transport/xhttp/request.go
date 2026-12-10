@@ -51,7 +51,14 @@ func (d *Dialer) request(ctx context.Context, network, method, session, sequence
 	}
 	// Never replay a request whose delivery is ambiguous.
 	req.GetBody = nil
-	entry, err := d.acquire(ctx, network)
+	role := sharedPool
+	if d.config.splitPool {
+		role = uploadPool
+		if method == http.MethodGet {
+			role = downloadPool
+		}
+	}
+	entry, err := d.acquire(ctx, network, role)
 	if err != nil {
 		return nil, err
 	}

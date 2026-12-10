@@ -60,23 +60,28 @@ const (
 
 // Config is normalized once at the link boundary and contains only a concrete mode.
 type Config struct {
-	url  url.URL
-	xmux XMUX
-	mode Mode
+	url          url.URL
+	xmux         XMUX
+	mode         Mode
+	postBytes    Range
+	postInterval Range
+	splitPool    bool
 }
 
 func ParseConfig(mode, authority, path, extra string, reality bool) (Config, error) {
 	var c Config
 	switch mode {
 	case "", "auto":
-		if !reality {
-			return c, fmt.Errorf("xhttp: auto selects unsupported packet-up without REALITY; use stream-one")
+		c.mode = PacketUp
+		if reality {
+			c.mode = StreamOne
 		}
-		c.mode = StreamOne
 	case "stream-one":
 		c.mode = StreamOne
 	case "stream-up":
 		c.mode = StreamUp
+	case "packet-up":
+		c.mode = PacketUp
 	default:
 		return c, fmt.Errorf("xhttp: unsupported mode %q", mode)
 	}
@@ -116,10 +121,36 @@ func ParseConfig(mode, authority, path, extra string, reality bool) (Config, err
 				if c.xmux.MaxConnections < 1 {
 					return c, fmt.Errorf("xhttp: maxConnections must be positive")
 				}
+			case "scMaxEachPostBytes", "scMinPostsIntervalMs":
+				if c.mode != PacketUp {
+					return c, fmt.Errorf("xhttp: %s requires packet-up", key)
+				}
+				r := &c.postBytes
+				if key == "scMinPostsIntervalMs" {
+					r = &c.postInterval
+				}
+				if err := json.Unmarshal(raw, r); err != nil {
+					return c, fmt.Errorf("xhttp: %s: %w", key, err)
+				}
 			default:
 				return c, fmt.Errorf("xhttp: unsupported extra field %q", key)
 			}
 		}
+	}
+	if c.postBytes.Max == 0 {
+		c.postBytes = Range{1000000, 1000000}
+	}
+	if c.postBytes.Min == 0 {
+		return c, fmt.Errorf("xhttp: scMaxEachPostBytes must be positive")
+	}
+	if c.postInterval.Max == 0 {
+		c.postInterval = Range{30, 30}
+	}
+	// A GET cannot migrate after retirement. Reserve an upload slot so its POSTs
+	// can rotate without waiting for their own download to finish.
+	c.splitPool = c.mode != StreamOne && (c.xmux.HMaxRequestTimes.Max > 0 || c.xmux.HMaxReusableSecs.Max > 0)
+	if c.splitPool && c.xmux.MaxConnections < 2 {
+		return c, fmt.Errorf("xhttp: split modes with request/age rotation require maxConnections >= 2")
 	}
 	return c, nil
 }

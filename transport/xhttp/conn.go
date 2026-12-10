@@ -11,15 +11,17 @@ import (
 
 // Conn is an opaque HTTP stream. Socket unwrapping would bypass H2 framing.
 type Conn struct {
-	upload   net.Conn
-	body     net.Conn
-	download net.Conn
-	producer net.Conn
-	cancel   context.CancelFunc
-	response *responseBody
-	once     sync.Once
-	mu       sync.Mutex
-	readErr  error
+	upload         net.Conn
+	body           net.Conn
+	download       net.Conn
+	producer       net.Conn
+	cancel         context.CancelFunc
+	response       *responseBody
+	uploadResponse *responseBody
+	release        func()
+	once           sync.Once
+	mu             sync.Mutex
+	readErr        error
 }
 
 func newConn(cancel context.CancelFunc) *Conn {
@@ -94,6 +96,10 @@ func (c *Conn) Close() error {
 		if c.response != nil {
 			c.response.abort()
 		}
+		if c.uploadResponse != nil {
+			c.uploadResponse.abort()
+		}
+		c.release()
 	})
 	return nil
 }

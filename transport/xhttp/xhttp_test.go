@@ -76,13 +76,17 @@ func fixture(t *testing.T, extra string, handler http.HandlerFunc) (*Dialer, *se
 }
 
 func fixturePath(t *testing.T, path, extra string, handler http.HandlerFunc) (*Dialer, *secureDialer) {
+	return fixtureMode(t, "stream-one", path, extra, handler)
+}
+
+func fixtureMode(t *testing.T, mode, path, extra string, handler http.HandlerFunc) (*Dialer, *secureDialer) {
 	t.Helper()
 	s := httptest.NewUnstartedServer(handler)
 	s.EnableHTTP2 = true
 	s.StartTLS()
 	t.Cleanup(s.Close)
 	next := &secureDialer{address: s.Listener.Addr().String()}
-	cfg, err := ParseConfig("stream-one", "authority.example", path, extra, false)
+	cfg, err := ParseConfig(mode, "authority.example", path, extra, false)
 	if err != nil {
 		t.Fatal(err)
 	}
