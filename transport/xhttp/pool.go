@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
-	"net"
 	"time"
 
 	"github.com/daeuniverse/outbound/netproxy"
@@ -20,13 +19,24 @@ type poolEntry struct {
 	retired   bool
 	expires   time.Time
 	timer     *time.Timer
+	role      poolRole
 }
 
-// Retired connections count against the physical bound until their leases drain.
+type poolRole uint8
+
+const (
+	sharedPool poolRole = iota
+	downloadPool
+	uploadPool
+)
+
 // This preserves Xray's no-new-requests retirement without aborting siblings.
 func (d *Dialer) prune() {
-	kept := d.entries[:0]
-	for _, e := range d.entries {
+	kept := d.physicalConnections[:0]
+	for _, e := range d.physicalConnections {
+		if d.closed && (d.config.mode != PacketUp || d.sessions == 0 || e.role == downloadPool) {
+			e.retired = true
+		}
 		if e.remaining == 0 || (!e.expires.IsZero() && !time.Now().Before(e.expires)) || e.client.State().Closed || e.client.State().Closing {
 			e.retired = true
 		}
@@ -39,40 +49,44 @@ func (d *Dialer) prune() {
 			kept = append(kept, e)
 		}
 	}
-	d.entries = kept
+	d.physicalConnections = kept
 }
 
-func (d *Dialer) acquire(ctx context.Context, network string) (*poolEntry, error) {
+func (d *Dialer) acquire(ctx context.Context, network string, role poolRole) (*poolEntry, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		d.mu.Lock()
-		if d.closed {
-			d.mu.Unlock()
-			return nil, net.ErrClosed
-		}
 		d.prune()
 		var eligible []*poolEntry
-		for _, e := range d.entries {
+		roleCount := d.opening[role]
+		for _, e := range d.physicalConnections {
+			if e.role != role {
+				continue
+			}
+			roleCount++
 			// StrictMaxConcurrentStreams keeps saturated connections eligible;
 			// RoundTrip waits on HTTP/2 capacity changes with request cancellation.
 			if e.network == network && !e.retired && e.client.CanTakeNewRequest() {
 				eligible = append(eligible, e)
 			}
 		}
-		if len(d.entries)+d.opening < d.config.xmux.MaxConnections {
-			d.opening++
+		limit := d.config.xmux.MaxConnections
+		if role == downloadPool {
+			limit--
+		} else if role == uploadPool {
+			limit = 1
+		}
+		if roleCount < limit {
+			d.opening[role]++
 			d.mu.Unlock()
 			e, err := d.open(ctx, network)
 			d.mu.Lock()
-			d.opening--
-			if d.closed && err == nil {
-				_ = e.client.Close()
-				err = net.ErrClosed
-			}
+			d.opening[role]--
 			if err == nil {
-				d.entries = append(d.entries, e)
+				e.role = role
+				d.physicalConnections = append(d.physicalConnections, e)
 				if !e.expires.IsZero() {
 					e.timer = time.AfterFunc(time.Until(e.expires), func() {
 						d.mu.Lock()
@@ -94,10 +108,9 @@ func (d *Dialer) acquire(ctx context.Context, network string) (*poolEntry, error
 			d.mu.Unlock()
 			return e, nil
 		}
-		// An idle connection for a different magic network cannot satisfy this dial.
 		removed := false
-		for _, e := range d.entries {
-			if e.active == 0 {
+		for _, e := range d.physicalConnections {
+			if e.role == role && e.active == 0 {
 				e.retired = true
 				removed = true
 			}
@@ -135,8 +148,6 @@ func (d *Dialer) release(e *poolEntry) {
 func (d *Dialer) open(ctx context.Context, network string) (*poolEntry, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stopPool := context.AfterFunc(d.ctx, cancel)
-	defer stopPool()
 	c, err := d.next.DialContext(ctx, network, d.address)
 	if err != nil {
 		return nil, err

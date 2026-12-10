@@ -207,7 +207,7 @@ func capacityBlocked(t *testing.T, done <-chan capacityDialResult) {
 
 func TestPoolConcurrentLastPeerSlot(t *testing.T) {
 	d, next, peers := capacityFixture(t)
-	sibling := open(t, d, "tcp")
+	sibling := dialWithCanceledContext(t, d, "tcp")
 	p := capacityReceive(t, peers)
 	capacityReceive(t, p.requests)
 	var gates []*capacityGateContext
@@ -252,7 +252,7 @@ func TestPoolConcurrentLastPeerSlot(t *testing.T) {
 
 func TestPoolResetAckReleasesPeerCapacity(t *testing.T) {
 	d, next, peers := capacityFixture(t)
-	a, sibling := open(t, d, "tcp"), open(t, d, "tcp")
+	a, sibling := dialWithCanceledContext(t, d, "tcp"), dialWithCanceledContext(t, d, "tcp")
 	p := capacityReceive(t, peers)
 	aID := capacityReceive(t, p.requests)
 	capacityReceive(t, p.requests)
@@ -284,7 +284,7 @@ func TestPoolResetAckReleasesPeerCapacity(t *testing.T) {
 
 func TestPoolSaturatedWaiterCancellation(t *testing.T) {
 	d, next, peers := capacityFixture(t)
-	a, sibling := open(t, d, "tcp"), open(t, d, "tcp")
+	a, sibling := dialWithCanceledContext(t, d, "tcp"), dialWithCanceledContext(t, d, "tcp")
 	p := capacityReceive(t, peers)
 	capacityReceive(t, p.requests)
 	capacityReceive(t, p.requests)
@@ -304,7 +304,7 @@ func TestPoolSaturatedWaiterCancellation(t *testing.T) {
 	if err := p.write(func(f *http2.Framer) error { return f.WritePing(true, ping) }); err != nil {
 		t.Fatal(err)
 	}
-	c := open(t, d, "tcp")
+	c := dialWithCanceledContext(t, d, "tcp")
 	if id := capacityReceive(t, p.requests); id != 5 {
 		t.Fatalf("canceled waiter transmitted a request: next stream ID %d, want 5", id)
 	}

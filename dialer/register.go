@@ -71,7 +71,7 @@ func NewNetproxyDialerFromLink(d netproxy.Dialer, gOption *ExtraOption, link str
 			return nil, nil, fmt.Errorf("unexpected link type: %v", scheme)
 		}
 		var _property *Property
-		previous := d
+		borrowedInput := d
 		d, _property, err = creator(gOption, d, link)
 		if err != nil {
 			return nil, nil, fmt.Errorf("create %v: %w", link, err)
@@ -79,22 +79,20 @@ func NewNetproxyDialerFromLink(d netproxy.Dialer, gOption *ExtraOption, link str
 		if closer, ok := d.(io.Closer); ok && !knownChainDialer(d, base, owned) {
 			owned = append(owned, closer)
 		}
-		// A constructor can return a stateless protocol over an owned transport.
-		// Stop at its borrowed input, even when that input exposes deeper layers.
-		layer := d
-		for depth := 0; depth < 32 && layer != nil; depth++ {
-			if reflect.ValueOf(layer).Comparable() && layer == previous {
+		constructedLayer := d
+		for depth := 0; depth < 32 && constructedLayer != nil; depth++ {
+			if reflect.ValueOf(constructedLayer).Comparable() && constructedLayer == borrowedInput {
 				break
 			}
-			if closer, ok := layer.(io.Closer); ok && !knownChainDialer(layer, base, owned) {
+			if closer, ok := constructedLayer.(io.Closer); ok && !knownChainDialer(constructedLayer, base, owned) {
 				owned = append(owned, closer)
 				ownsIntermediate = true
 			}
-			unwrapper, ok := layer.(netproxy.DialerUnwrapper)
+			unwrapper, ok := constructedLayer.(netproxy.DialerUnwrapper)
 			if !ok {
 				break
 			}
-			layer = unwrapper.UnwrapDialer()
+			constructedLayer = unwrapper.UnwrapDialer()
 		}
 		if p.Name == "" {
 			p.Name = _property.Name
@@ -116,8 +114,6 @@ func NewNetproxyDialerFromLink(d netproxy.Dialer, gOption *ExtraOption, link str
 		p.Name = overwrittenName
 	}
 	if ownsIntermediate {
-		// Wrap only after construction: creators may require concrete types in
-		// their internal transport chain. Single-layer dialers keep their concrete type.
 		d = wrapOwnedChain(&ownedChainDialer{Dialer: d, owned: owned})
 	}
 	transferred = true
@@ -141,7 +137,6 @@ func knownChainDialer(d, base netproxy.Dialer, owned []io.Closer) bool {
 	return false
 }
 
-// ownedChainDialer owns constructor-created layers, never the borrowed base.
 type ownedChainDialer struct {
 	netproxy.Dialer
 	owned     []io.Closer

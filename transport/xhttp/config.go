@@ -50,19 +50,39 @@ type XMUX struct {
 	MaxConnections   int   `json:"maxConnections"`
 }
 
-// Config is parsed once at the link boundary. Only stream-one over H2 is supported.
+type Mode uint8
+
+const (
+	StreamOne Mode = iota + 1
+	StreamUp
+	PacketUp
+)
+
+// Config is normalized once at the link boundary and contains only a concrete mode.
 type Config struct {
-	url  url.URL
-	xmux XMUX
+	url          url.URL
+	xmux         XMUX
+	mode         Mode
+	postBytes    Range
+	postInterval Range
+	splitPool    bool
 }
 
 func ParseConfig(mode, authority, path, extra string, reality bool) (Config, error) {
 	var c Config
-	if mode == "" || mode == "auto" {
-		if !reality {
-			return c, fmt.Errorf("xhttp: auto selects unsupported packet-up without REALITY; use stream-one")
+	switch mode {
+	case "", "auto":
+		c.mode = PacketUp
+		if reality {
+			c.mode = StreamOne
 		}
-	} else if mode != "stream-one" {
+	case "stream-one":
+		c.mode = StreamOne
+	case "stream-up":
+		c.mode = StreamUp
+	case "packet-up":
+		c.mode = PacketUp
+	default:
 		return c, fmt.Errorf("xhttp: unsupported mode %q", mode)
 	}
 	if authority == "" || strings.ContainsAny(authority, "/?#@ \t\r\n") {
@@ -77,6 +97,10 @@ func ParseConfig(mode, authority, path, extra string, reality bool) (Config, err
 	}
 	c.url = url.URL{Scheme: "https", Host: authority, Path: base, RawQuery: query}
 	c.xmux.MaxConnections = 1
+	c.splitPool = c.mode != StreamOne
+	if c.splitPool {
+		c.xmux.MaxConnections = 2
+	}
 	if extra != "" {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(extra), &fields); err != nil || fields == nil {
@@ -101,10 +125,38 @@ func ParseConfig(mode, authority, path, extra string, reality bool) (Config, err
 				if c.xmux.MaxConnections < 1 {
 					return c, fmt.Errorf("xhttp: maxConnections must be positive")
 				}
+			case "scMaxEachPostBytes", "scMinPostsIntervalMs":
+				if c.mode != PacketUp {
+					return c, fmt.Errorf("xhttp: %s requires packet-up", key)
+				}
+				r := &c.postBytes
+				if key == "scMinPostsIntervalMs" {
+					r = &c.postInterval
+				}
+				if err := json.Unmarshal(raw, r); err != nil {
+					return c, fmt.Errorf("xhttp: %s: %w", key, err)
+				}
 			default:
 				return c, fmt.Errorf("xhttp: unsupported extra field %q", key)
 			}
 		}
+	}
+	if c.postBytes.Max == 0 {
+		c.postBytes = Range{1000000, 1000000}
+	}
+	if c.postBytes.Min == 0 {
+		return c, fmt.Errorf("xhttp: scMaxEachPostBytes must be positive")
+	}
+	if c.postInterval.Max == 0 {
+		c.postInterval = Range{30, 30}
+	} else if c.postInterval.Min == 0 {
+		// Xray disables pacing when a non-default range starts at zero.
+		c.postInterval = Range{}
+	}
+	// Reserve upload capacity even without rotation: GETs can fill every peer
+	// stream slot while waiting for their own POSTs to make progress.
+	if c.splitPool && c.xmux.MaxConnections < 2 {
+		return c, fmt.Errorf("xhttp: split modes require maxConnections >= 2 to reserve upload capacity")
 	}
 	return c, nil
 }

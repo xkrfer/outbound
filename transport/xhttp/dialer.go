@@ -2,26 +2,29 @@ package xhttp
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
 
 	"github.com/daeuniverse/outbound/netproxy"
 )
 
 type Dialer struct {
-	next    netproxy.Dialer
-	address string
-	config  Config
-	mu      sync.Mutex
-	closed  bool
-	entries []*poolEntry
-	opening int
-	changed chan struct{}
-	ctx     context.Context
-	cancel  context.CancelFunc
+	next                netproxy.Dialer
+	address             string
+	config              Config
+	mu                  sync.Mutex
+	closed              bool
+	physicalConnections []*poolEntry
+	opening             [3]int
+	sessions            int
+	changed             chan struct{}
+	ctx                 context.Context
+	cancel              context.CancelFunc
 }
 
 func NewDialer(next netproxy.Dialer, address string, config Config) (*Dialer, error) {
@@ -42,31 +45,31 @@ func (d *Dialer) DialContext(ctx context.Context, network, _ string) (netproxy.C
 	if magic.Network != "tcp" {
 		return nil, fmt.Errorf("xhttp: %w", netproxy.UnsupportedTunnelTypeError)
 	}
-	entry, err := d.acquire(ctx, network)
-	if err != nil {
-		return nil, err
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil, net.ErrClosed
 	}
+	d.sessions++
+	d.mu.Unlock()
 	requestCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	c := newConn(cancel, func() { d.release(entry) })
+	c := newConn(cancel)
+	c.release = d.endSession
 	stop := context.AfterFunc(ctx, cancel)
 	stopPool := context.AfterFunc(d.ctx, cancel)
-	requestURL := d.config.url
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, requestURL.String(), c.body)
-	if err != nil {
-		stop()
-		stopPool()
-		_ = c.Close()
-		return nil, err
-	}
-	req.ContentLength = -1
-	req.Header.Set("Content-Type", "application/grpc")
-	requestURL.RawQuery = "x_padding=" + strings.Repeat("X", (Range{100, 1000}).pick())
-	req.Header.Set("Referer", requestURL.String())
-	resp, err := entry.client.RoundTrip(req)
-	if err == nil {
-		c.response = resp.Body
-		if resp.StatusCode != http.StatusOK {
-			err = fmt.Errorf("xhttp: HTTP status %d", resp.StatusCode)
+	var upload *responseBody
+	var session string
+	if d.config.mode == StreamOne {
+		c.response, err = d.request(requestCtx, network, http.MethodPost, "", "", c.body)
+	} else {
+		var id [16]byte
+		_, err = rand.Read(id[:])
+		if err == nil {
+			session = hex.EncodeToString(id[:])
+			c.response, err = d.request(requestCtx, network, http.MethodGet, session, "", nil)
+			if err == nil && d.config.mode == StreamUp {
+				upload, err = d.request(requestCtx, network, http.MethodPost, session, "", c.body)
+			}
 		}
 	}
 	if !stop() || ctx.Err() != nil {
@@ -76,11 +79,36 @@ func (d *Dialer) DialContext(ctx context.Context, network, _ string) (netproxy.C
 		err = net.ErrClosed
 	}
 	if err != nil {
+		if upload != nil {
+			upload.abort()
+		}
 		_ = c.Close()
 		return nil, err
 	}
-	go c.receive()
+	go c.receive(d.config.mode != StreamOne)
+	if upload != nil {
+		c.uploadResponse = upload
+		go func() {
+			_, err := io.Copy(io.Discard, upload)
+			upload.abort()
+			_ = c.body.Close()
+			if err != nil && requestCtx.Err() == nil {
+				c.fail(err)
+			}
+		}()
+	}
+	if d.config.mode == PacketUp {
+		go d.sendPackets(requestCtx, network, session, c)
+	}
 	return c, nil
+}
+
+func (d *Dialer) endSession() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.sessions--
+	d.prune()
+	d.notify()
 }
 
 // Close stops admission and drains live leases. It never closes the borrowed next dialer.
@@ -92,8 +120,7 @@ func (d *Dialer) Close() error {
 	}
 	d.closed = true
 	d.cancel()
-	for _, entry := range d.entries {
-		entry.retired = true
+	for _, entry := range d.physicalConnections {
 		if entry.timer != nil {
 			entry.timer.Stop()
 		}
