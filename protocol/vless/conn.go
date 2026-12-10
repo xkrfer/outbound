@@ -92,6 +92,13 @@ func (c *Conn) IntrinsicConn() netproxy.Conn {
 }
 
 func (c *Conn) CloseWrite() error {
+	c.writeMutex.Lock()
+	defer c.writeMutex.Unlock()
+	if !c.onceWrite && c.metadata.IsClient {
+		if _, err := c.write(nil); err != nil {
+			return err
+		}
+	}
 	return netproxy.ForwardCloseWrite(c.Conn)
 }
 
