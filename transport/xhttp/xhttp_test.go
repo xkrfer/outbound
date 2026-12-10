@@ -116,7 +116,7 @@ func echoHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func open(t *testing.T, d *Dialer, network string) netproxy.Conn {
+func dialWithCanceledContext(t *testing.T, d *Dialer, network string) netproxy.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -166,7 +166,7 @@ func TestStreamOneWireAndLargeEcho(t *testing.T) {
 		seen <- ""
 		echoHandler(w, r)
 	})
-	c := open(t, d, "tcp") // open cancels its dial context before returning.
+	c := dialWithCanceledContext(t, d, "tcp")
 	if err := <-seen; err != "" {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestHalfCloseAndDeadlineReset(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		w.Write(append([]byte("after-eof:"), b...))
 	})
-	c := open(t, d, "tcp")
+	c := dialWithCanceledContext(t, d, "tcp")
 	c.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
 	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("read deadline: %v", err)
@@ -226,7 +226,7 @@ func TestReadDeadlineRetainsPendingData(t *testing.T) {
 		w.Write([]byte("retained"))
 		w.(http.Flusher).Flush()
 	})
-	c := open(t, d, "tcp")
+	c := dialWithCanceledContext(t, d, "tcp")
 	c.SetReadDeadline(time.Now().Add(-time.Second))
 	close(send)
 	if _, err := c.Read(make([]byte, 8)); !errors.Is(err, os.ErrDeadlineExceeded) {
@@ -251,7 +251,7 @@ func TestWriteDeadlinePartialAndReset(t *testing.T) {
 		}
 		echoHandler(w, r)
 	})
-	c := open(t, d, "tcp")
+	c := dialWithCanceledContext(t, d, "tcp")
 	payload := bytes.Repeat([]byte("0123456789"), 1024*1024)
 	c.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
 	n, err := c.Write(payload)
@@ -285,7 +285,7 @@ func TestPoolConcurrencyAndCloseDrain(t *testing.T) {
 	d, next := fixture(t, `{"xmux":{"maxConnections":3}}`, echoHandler)
 	var conns []netproxy.Conn
 	for range 12 {
-		conns = append(conns, open(t, d, "tcp"))
+		conns = append(conns, dialWithCanceledContext(t, d, "tcp"))
 	}
 	if next.count() != 3 {
 		t.Fatalf("connections=%d", next.count())
@@ -320,7 +320,7 @@ func TestIdlePoolCloseAndAgeReclaimSockets(t *testing.T) {
 				extra = `{"xmux":{"maxConnections":1,"hMaxReusableSecs":1}}`
 			}
 			d, next := fixture(t, extra, echoHandler)
-			c := open(t, d, "tcp")
+			c := dialWithCanceledContext(t, d, "tcp")
 			c.Close()
 			if age {
 				time.Sleep(1100 * time.Millisecond)
@@ -349,7 +349,7 @@ func TestResponseFailureAndSiblingIsolation(t *testing.T) {
 		w.(http.Flusher).Flush()
 		echoHandler(w, r)
 	})
-	a, b := open(t, d, "tcp"), open(t, d, "tcp")
+	a, b := dialWithCanceledContext(t, d, "tcp"), dialWithCanceledContext(t, d, "tcp")
 	a.SetDeadline(time.Now().Add(3 * time.Second))
 	if _, err := a.Write([]byte("!")); err != nil {
 		t.Fatal(err)
@@ -368,7 +368,7 @@ func TestResponseFailureAndSiblingIsolation(t *testing.T) {
 
 func TestPoolRequestRotationWaitsForActiveSibling(t *testing.T) {
 	d, next := fixture(t, `{"xmux":{"maxConnections":1,"hMaxRequestTimes":2}}`, echoHandler)
-	a, b := open(t, d, "tcp"), open(t, d, "tcp")
+	a, b := dialWithCanceledContext(t, d, "tcp"), dialWithCanceledContext(t, d, "tcp")
 	a.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
@@ -382,7 +382,7 @@ func TestPoolRequestRotationWaitsForActiveSibling(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.Close()
-	c := open(t, d, "tcp")
+	c := dialWithCanceledContext(t, d, "tcp")
 	if next.count() != 2 {
 		t.Fatalf("connection not rotated: %d", next.count())
 	}
@@ -393,13 +393,13 @@ func TestPoolRequestRotationWaitsForActiveSibling(t *testing.T) {
 
 func TestPoolAgeRetirement(t *testing.T) {
 	d, next := fixture(t, `{"xmux":{"maxConnections":1,"hMaxReusableSecs":1}}`, echoHandler)
-	a := open(t, d, "tcp")
+	a := dialWithCanceledContext(t, d, "tcp")
 	time.Sleep(1100 * time.Millisecond)
 	if err := exchange(a, []byte("old active")); err != nil {
 		t.Fatal(err)
 	}
 	a.Close()
-	b := open(t, d, "tcp")
+	b := dialWithCanceledContext(t, d, "tcp")
 	if next.count() != 2 {
 		t.Fatal("expired connection reused")
 	}
@@ -410,8 +410,8 @@ func TestPoolAgeRetirement(t *testing.T) {
 
 func TestMagicNetworkIsolation(t *testing.T) {
 	d, next := fixture(t, `{"xmux":{"maxConnections":2}}`, echoHandler)
-	a := open(t, d, (netproxy.MagicNetwork{Network: "tcp", Mark: 1}).Encode())
-	b := open(t, d, (netproxy.MagicNetwork{Network: "tcp", Mark: 2}).Encode())
+	a := dialWithCanceledContext(t, d, (netproxy.MagicNetwork{Network: "tcp", Mark: 1}).Encode())
+	b := dialWithCanceledContext(t, d, (netproxy.MagicNetwork{Network: "tcp", Mark: 2}).Encode())
 	if err := exchange(a, []byte("one")); err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +475,7 @@ func TestCloseUnblocksIO(t *testing.T) {
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})
-	c := open(t, d, "tcp")
+	c := dialWithCanceledContext(t, d, "tcp")
 	done := make(chan error, 2)
 	go func() { _, err := c.Read(make([]byte, 1)); done <- err }()
 	go func() { _, err := c.Write(make([]byte, 16*1024*1024)); done <- err }()

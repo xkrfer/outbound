@@ -17,7 +17,7 @@ func TestNormalizedRequestURL(t *testing.T) {
 			seen <- r.URL.RequestURI()
 			echoHandler(w, r)
 		})
-		c := open(t, d, "tcp")
+		c := dialWithCanceledContext(t, d, "tcp")
 		c.Close()
 		if got := <-seen; got != tc.want {
 			t.Fatalf("path %q: got %q want %q", tc.path, got, tc.want)

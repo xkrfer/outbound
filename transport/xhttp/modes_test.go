@@ -45,7 +45,7 @@ func TestStreamUpPairingPaddingAndHalfClose(t *testing.T) {
 		_, _ = io.Copy(writer, r.Body)
 		_ = writer.Close()
 	})
-	c := open(t, d, "tcp")
+	c := dialWithCanceledContext(t, d, "tcp")
 	a, b := <-paths, <-paths
 	if a != b || !strings.HasPrefix(a, "/xhttp/") || a == "/xhttp/" {
 		t.Fatalf("unpaired session paths %q %q", a, b)
@@ -133,7 +133,7 @@ func TestPacketUpBatchingDeadlinesAndCloseWrite(t *testing.T) {
 	p := newPacketPeer()
 	p.maxBytes = 1024
 	d, _ := fixtureMode(t, "packet-up", "/xhttp?token=a%2Bb", `{"scMaxEachPostBytes":1024,"scMinPostsIntervalMs":20}`, func(w http.ResponseWriter, r *http.Request) { p.serve(t, w, r) })
-	c := open(t, d, "tcp")
+	c := dialWithCanceledContext(t, d, "tcp")
 	if _, err := c.Write(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestPacketUpPartialWriteReset(t *testing.T) {
 	var once sync.Once
 	p.beforeAck = func() { once.Do(func() { <-resume }) }
 	d, _ := fixtureMode(t, "packet-up", "/xhttp?token=a%2Bb", `{"scMaxEachPostBytes":4096,"scMinPostsIntervalMs":1}`, func(w http.ResponseWriter, r *http.Request) { p.serve(t, w, r) })
-	c := open(t, d, "tcp")
+	c := dialWithCanceledContext(t, d, "tcp")
 	payload := bytes.Repeat([]byte("partial"), 10000)
 	c.SetWriteDeadline(time.Now().Add(30 * time.Millisecond))
 	n, err := c.Write(payload)
@@ -213,7 +213,7 @@ func TestPacketUpFailureDoesNotRetry(t *testing.T) {
 		posts.Add(1)
 		w.WriteHeader(413)
 	})
-	c := open(t, d, "tcp")
+	c := dialWithCanceledContext(t, d, "tcp")
 	c.SetDeadline(time.Now().Add(time.Second))
 	_, _ = c.Write([]byte("rejected"))
 	if _, err := c.Read(make([]byte, 1)); err == nil || !strings.Contains(err.Error(), "413") {
@@ -232,7 +232,7 @@ func TestPacketUpRotationAndOwnerDrain(t *testing.T) {
 		t.Run(limit, func(t *testing.T) {
 			p := newPacketPeer()
 			d, next := fixtureMode(t, "packet-up", "/xhttp?token=a%2Bb", `{"xmux":{"maxConnections":2,`+limit+`}}`, func(w http.ResponseWriter, r *http.Request) { p.serve(t, w, r) })
-			c := open(t, d, (netproxy.MagicNetwork{Network: "tcp", Mark: 7}).Encode())
+			c := dialWithCanceledContext(t, d, (netproxy.MagicNetwork{Network: "tcp", Mark: 7}).Encode())
 			for i := 0; i < 6; i++ {
 				if i == 2 {
 					if strings.Contains(limit, "Secs") {

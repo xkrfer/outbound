@@ -14,17 +14,17 @@ import (
 )
 
 type Dialer struct {
-	next     netproxy.Dialer
-	address  string
-	config   Config
-	mu       sync.Mutex
-	closed   bool
-	entries  []*poolEntry
-	opening  [3]int
-	sessions int
-	changed  chan struct{}
-	ctx      context.Context
-	cancel   context.CancelFunc
+	next                netproxy.Dialer
+	address             string
+	config              Config
+	mu                  sync.Mutex
+	closed              bool
+	physicalConnections []*poolEntry
+	opening             [3]int
+	sessions            int
+	changed             chan struct{}
+	ctx                 context.Context
+	cancel              context.CancelFunc
 }
 
 func NewDialer(next netproxy.Dialer, address string, config Config) (*Dialer, error) {
@@ -120,7 +120,7 @@ func (d *Dialer) Close() error {
 	}
 	d.closed = true
 	d.cancel()
-	for _, entry := range d.entries {
+	for _, entry := range d.physicalConnections {
 		if entry.timer != nil {
 			entry.timer.Stop()
 		}

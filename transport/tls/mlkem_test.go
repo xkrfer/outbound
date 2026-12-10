@@ -47,7 +47,6 @@ func TestExplicitMLKEMWirePolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Explicit policies must ignore any prior adaptive choice.
 			if policy != "" {
 				d.pqHybrid.Store(policy == "false")
 			}

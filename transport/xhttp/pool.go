@@ -30,11 +30,10 @@ const (
 	uploadPool
 )
 
-// Retired connections count against the physical bound until their leases drain.
 // This preserves Xray's no-new-requests retirement without aborting siblings.
 func (d *Dialer) prune() {
-	kept := d.entries[:0]
-	for _, e := range d.entries {
+	kept := d.physicalConnections[:0]
+	for _, e := range d.physicalConnections {
 		if d.closed && (d.config.mode != PacketUp || d.sessions == 0 || e.role == downloadPool) {
 			e.retired = true
 		}
@@ -50,7 +49,7 @@ func (d *Dialer) prune() {
 			kept = append(kept, e)
 		}
 	}
-	d.entries = kept
+	d.physicalConnections = kept
 }
 
 func (d *Dialer) acquire(ctx context.Context, network string, role poolRole) (*poolEntry, error) {
@@ -62,7 +61,7 @@ func (d *Dialer) acquire(ctx context.Context, network string, role poolRole) (*p
 		d.prune()
 		var eligible []*poolEntry
 		roleCount := d.opening[role]
-		for _, e := range d.entries {
+		for _, e := range d.physicalConnections {
 			if e.role != role {
 				continue
 			}
@@ -87,7 +86,7 @@ func (d *Dialer) acquire(ctx context.Context, network string, role poolRole) (*p
 			d.opening[role]--
 			if err == nil {
 				e.role = role
-				d.entries = append(d.entries, e)
+				d.physicalConnections = append(d.physicalConnections, e)
 				if !e.expires.IsZero() {
 					e.timer = time.AfterFunc(time.Until(e.expires), func() {
 						d.mu.Lock()
@@ -109,9 +108,8 @@ func (d *Dialer) acquire(ctx context.Context, network string, role poolRole) (*p
 			d.mu.Unlock()
 			return e, nil
 		}
-		// An idle connection for a different magic network cannot satisfy this dial.
 		removed := false
-		for _, e := range d.entries {
+		for _, e := range d.physicalConnections {
 			if e.role == role && e.active == 0 {
 				e.retired = true
 				removed = true
