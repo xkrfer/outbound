@@ -55,6 +55,8 @@ func (d *Dialer) acquire(ctx context.Context, network string) (*poolEntry, error
 		d.prune()
 		var eligible []*poolEntry
 		for _, e := range d.entries {
+			// StrictMaxConcurrentStreams keeps saturated connections eligible;
+			// RoundTrip waits on HTTP/2 capacity changes with request cancellation.
 			if e.network == network && !e.retired && e.client.CanTakeNewRequest() {
 				eligible = append(eligible, e)
 			}
@@ -146,7 +148,7 @@ func (d *Dialer) open(ctx context.Context, network string) (*poolEntry, error) {
 	}
 	var client *http2.ClientConn
 	if err == nil {
-		transport := &http2.Transport{DisableCompression: true}
+		transport := &http2.Transport{DisableCompression: true, StrictMaxConcurrentStreams: true}
 		client, err = transport.NewClientConn(&netproxy.FakeNetConn{Conn: c})
 	}
 	if !stop() || ctx.Err() != nil {
